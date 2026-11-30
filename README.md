@@ -1,103 +1,37 @@
-# common-services
+# Pathao Enterprise local services
 
-A docker-compose stack of backend services used as shared dev infrastructure across local projects.
-
-## Prerequisites
-
-Docker Engine with Compose v2 (`docker compose`, not `docker-compose`).
-
-## Services
-
-| Service       | Image                                                 | Ports           |
-| ------------- | ----------------------------------------------------- | --------------- |
-| PostgreSQL    | Local build from `postgres:17-trixie` with pg_cron    | `5432`          |
-| Redis         | `redis:8.8.0-alpine`                                  | `6379`          |
-| Elasticsearch | `docker.elastic.co/elasticsearch/elasticsearch:9.4.3` | `9200`, `9300`  |
-| Consul        | `hashicorp/consul:2.0`                                | `8500`          |
-| RabbitMQ      | `rabbitmq:4.3.2-alpine`                               | `5672`, `15672` |
-
-All services include healthchecks and persist data to named Docker volumes.
-
-## Connection details
-
-- **PostgreSQL**: `localhost:5432`, database `pathao_enterprise`, user/password `postgres`/`postgres`; connection URL `postgresql://postgres:postgres@localhost:5432/pathao_enterprise`
-- **Redis**: `localhost:6379`
-- **Elasticsearch**: `http://elastic:elastic@localhost:9200`
-- **Consul**: UI & HTTP API at `http://localhost:8500`
-- **RabbitMQ**: AMQP at `localhost:5672` (default `guest`/`guest`); management UI at `http://localhost:15672`
-
-The Elasticsearch password is set in `docker-compose.yml` — change `ELASTIC_PASSWORD` if `elastic` doesn't suit.
-
-PostgreSQL preloads pg_cron and initializes the extension in `pathao_enterprise`. Cron jobs use background workers so they do not need separate connection credentials. Scripts in `scripts/postgres-init` run only when the PostgreSQL data volume is first initialized. PostgreSQL data persists in the `postgres_data` named volume.
-
-If the volume already exists without the extension, enable it manually:
+From this directory, start the services for the adjacent Engine checkout at
+`../pathao/engine`. This requires Docker Compose v2 and Ruby.
+Place an approved local development backup at
+`backup-pathao-enterprise-local-latest.sql` before starting the stack. The
+backup is kept outside Git.
 
 ```sh
-docker compose exec postgres psql -U postgres -d pathao_enterprise -c 'CREATE EXTENSION IF NOT EXISTS pg_cron;'
-```
-
-## Usage
-
-Start the stack:
-
-```sh
-docker compose up -d
-```
-
-Build and start only PostgreSQL:
-
-```sh
-docker compose up -d --build postgres
-```
-
-Port `5432` must be available; stop any other local PostgreSQL container using it before starting this service.
-
-Check status:
-
-```sh
+ruby scripts/engine-compose.rb up -d --build --wait
 docker compose ps
+docker compose logs postgres
 ```
 
-View logs (all services, or one):
+The wrapper reads the three database passwords from Engine's local
+`config.yml` and passes them to Compose through the environment. Each database
+uses a login with the same name. All three are available at `127.0.0.1:5432`.
 
-```sh
-docker compose logs -f
-docker compose logs -f elasticsearch
-```
+| Database | Initial contents |
+| --- | --- |
+| `commerce` | Local backup, archived product-draft migration, and `pg_cron` |
+| `commerce_chat` | Engine's chat schema without chat data |
+| `commerce_auxiliary` | Engine's auxiliary schema without auxiliary data |
 
-Stop and remove containers (volumes are preserved):
+The new `common-services_engine_postgres_data` volume initializes once. The
+previous `common-services_pathao_enterprise_postgres_data` volume is preserved
+and is not mounted by this stack. Subsequent starts reuse the new volume.
+Changing passwords in Engine's configuration after initialization also requires
+updating the corresponding PostgreSQL roles.
 
-```sh
-docker compose down
-```
+Consul runs in development mode on `127.0.0.1:8500`. Engine's `make build-run`
+uploads its configuration before starting the server. Redis uses port 6379,
+RabbitMQ uses 5672 (management UI on 15672), and Elasticsearch uses 9200.
 
-Wipe all data and start fresh:
-
-```sh
-docker compose down -v
-```
-
-## Using these services from another project
-
-The stack exposes a shared network named `common-services`. Attach your project's `docker-compose.yml` to it so containers can reach services by name (`postgres`, `redis`, `elasticsearch`, `consul`, `rabbitmq`).
-
-Example `docker-compose.yml` for a consuming project:
-
-```yaml
-services:
-  api:
-    build: .
-    environment:
-      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/pathao_enterprise
-      REDIS_URL: redis://redis:6379
-      ELASTICSEARCH_URL: http://elastic:elastic@elasticsearch:9200
-    networks:
-      - common
-
-networks:
-  common:
-    external: true
-    name: common-services
-```
-
-From your host, your app still talks to `localhost:6379`, `localhost:9200`, etc. From inside containers, use the service names.
+Engine's startup migrations are disabled in the local config. Check migration
+status from the Engine directory with
+`go run ./cmd/migrate/main.go -database all -command status`.
